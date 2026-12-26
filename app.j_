@@ -1,0 +1,760 @@
+'use strict';
+
+document.addEventListener('DOMContentLoaded', () => {
+  /* ---------- Утилиты ---------- */
+  const KEY = 'gradeflow.state.v1';
+  const $ = (s, root = document) => root.querySelector(s);
+  const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
+  const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  const pad = (n) => String(n).padStart(2, '0');
+  const iso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const fromIso = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+  const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  const today = () => iso(new Date());
+  const fmtDate = (s) => s ? fromIso(s).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : 'без даты';
+  const fmtDay = (s) => fromIso(s).toLocaleDateString('ru-RU', { weekday: 'short', day: 'numeric', month: 'short' });
+  const DAYS = ['', 'Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+  const DAYS_SHORT = ['', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+  const weekday = (d) => d.getDay() || 7;
+  const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+  const icon = (name) => `<i data-lucide="${name}"></i>`;
+  const icons = () => { if (window.lucide) window.lucide.createIcons(); };
+
+  /* ---------- Данные ---------- */
+  const emptySchedule = () => ({ 1: [], 2: [], 3: [], 4: [], 5: [], 6: [], 7: [] });
+  const blankState = (theme) => ({ version: 1, demo: false, theme: theme || null, grades: [], homework: [], schedule: emptySchedule() });
+
+  function demoState(theme) {
+    const s = blankState(theme);
+    s.demo = true;
+    const times = [['08:30', '09:15'], ['09:25', '10:10'], ['10:30', '11:15'], ['11:35', '12:20'], ['12:30', '13:15'], ['13:25', '14:10']];
+    const week = {
+      1: ['Алгебра', 'Русский язык', 'Физика', 'История', 'Английский язык', 'Физкультура'],
+      2: ['Геометрия', 'Литература', 'Химия', 'Информатика', 'Биология'],
+      3: ['Алгебра', 'Английский язык', 'Русский язык', 'География', 'Физика', 'Обществознание'],
+      4: ['Геометрия', 'История', 'Литература', 'Химия', 'Физкультура'],
+      5: ['Алгебра', 'Физика', 'Информатика', 'Русский язык', 'Английский язык', 'Биология']
+    };
+    Object.keys(week).forEach((d) => {
+      s.schedule[d] = week[d].map((subject, i) => ({ id: uid(), subject, start: times[i][0], end: times[i][1], room: String(201 + ((i * 7 + Number(d) * 3) % 18)) }));
+    });
+    const marks = {
+      'Алгебра': [[5, 1], [4, 2], [3, 1], [5, 1], [4, 1]],
+      'Геометрия': [[4, 1], [4, 2], [5, 1]],
+      'Русский язык': [[4, 1], [3, 2], [4, 1], [5, 1]],
+      'Литература': [[5, 1], [5, 2], [4, 1]],
+      'Физика': [[3, 1], [4, 2], [4, 1], [3, 1]],
+      'Химия': [[5, 1], [4, 1]],
+      'Английский язык': [[5, 1], [5, 1], [4, 2], [5, 1]],
+      'История': [[4, 1], [5, 1], [5, 2]],
+      'Информатика': [[5, 1], [5, 2], [5, 1]]
+    };
+    Object.keys(marks).forEach((subject, si) => marks[subject].forEach(([value, weight], i) => {
+      s.grades.push({ id: uid(), subject, value, weight, date: iso(addDays(new Date(), -(2 + i * 6 + (si % 5)))), note: weight > 1 ? 'Контрольная работа' : 'Работа на уроке' });
+    }));
+    const school = (n) => { let d = new Date(); while (n > 0) { d = addDays(d, 1); if (d.getDay() % 6) n--; } return iso(d); };
+    [['Алгебра', '№ 412, 415, повторить формулы сокращённого умножения', 1, false],
+      ['Русский язык', 'Упражнение 218, выучить словарные слова', 1, false],
+      ['Физика', '§ 24, задачи 3–5 на странице 112', 2, false],
+      ['Литература', 'Прочитать главы 5–7, подготовить пересказ', 3, false],
+      ['Английский язык', 'Эссе «My future job», 120 слов', 4, false],
+      ['История', '§ 18, ответить на вопросы письменно', 0, true]
+    ].forEach(([subject, text, n, done]) => s.homework.push({ id: uid(), subject, text, due: n ? school(n) : today(), done }));
+    return s;
+  }
+
+  /* Проверяет данные из localStorage и из файла резервной копии */
+  function sanitize(raw) {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.grades) || !Array.isArray(raw.homework)) return null;
+    const str = (v, max = 500) => String(v == null ? '' : v).slice(0, max);
+    const date = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+    const time = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+    const s = blankState(raw.theme === 'dark' || raw.theme === 'light' ? raw.theme : null);
+    s.demo = !!raw.demo;
+    s.grades = raw.grades.filter((g) => g && str(g.subject).trim() && [1, 2, 3, 4, 5].includes(Number(g.value)))
+      .map((g) => ({ id: uid(), subject: str(g.subject, 80).trim(), value: Number(g.value), weight: Math.min(10, Math.max(1, Number(g.weight) || 1)), date: date(g.date), note: str(g.note, 200) }));
+    s.homework = raw.homework.filter((h) => h && str(h.subject).trim() && str(h.text).trim())
+      .map((h) => ({ id: uid(), subject: str(h.subject, 80).trim(), text: str(h.text, 1000), due: date(h.due) || today(), done: !!h.done }));
+    for (let d = 1; d <= 7; d++) {
+      const list = raw.schedule && Array.isArray(raw.schedule[d]) ? raw.schedule[d] : [];
+      s.schedule[d] = list.filter((l) => l && str(l.subject).trim() && time(l.start) && time(l.end))
+        .map((l) => ({ id: uid(), subject: str(l.subject, 80).trim(), start: l.start, end: l.end, room: str(l.room, 20) }))
+        .sort((a, b) => toMin(a.start) - toMin(b.start));
+    }
+    return s;
+  }
+
+  function load() {
+    try {
+      const saved = sanitize(JSON.parse(localStorage.getItem(KEY)));
+      if (saved) return saved;
+    } catch (e) { /* повреждённые данные или хранилище недоступно */ }
+    return demoState();
+  }
+  let state = load();
+  let storageWarned = false;
+  function save() {
+    try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {
+      if (!storageWarned) { storageWarned = true; toast('Браузер не даёт сохранить данные (приватный режим?)'); }
+    }
+  }
+
+  const subjects = () => Array.from(new Set([
+    ...state.grades.map((g) => g.subject),
+    ...state.homework.map((h) => h.subject),
+    ...Object.values(state.schedule).flat().map((l) => l.subject)
+  ])).sort((a, b) => a.localeCompare(b, 'ru'));
+
+  const average = (list) => {
+    const w = list.reduce((a, g) => a + g.weight, 0);
+    return w ? list.reduce((a, g) => a + g.value * g.weight, 0) / w : null;
+  };
+  const fmtAvg = (a) => (a == null ? '—' : a.toFixed(2).replace('.', ','));
+  const byDateDesc = (a, b) => (b.date || '').localeCompare(a.date || '');
+  const gradeBadge = (g) => `<span class="grade v${g.value}">${g.value}${g.weight > 1 ? `<sub>×${g.weight}</sub>` : ''}</span>`;
+  const colorClass = (a) => (a == null ? '' : `v${Math.max(1, Math.min(5, Math.round(a)))}`);
+
+  /* ---------- Интерфейс: общее ---------- */
+  let tab = 'today';
+  let openSubject = null;
+  let hwDay = 0;
+  let hwSubject = '';
+  let calc = { target: '4.50', grade: 5, weight: 1 };
+  let preview = null;
+  let importText = '';
+  let schedDay = Math.min(weekday(new Date()), 6);
+  let toastTimer;
+
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
+  }
+
+  const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+  const currentTheme = () => state.theme || (darkQuery.matches ? 'dark' : 'light');
+  function applyTheme() {
+    const theme = currentTheme();
+    document.documentElement.dataset.theme = theme;
+    $('meta[name="theme-color"]').content = theme === 'dark' ? '#121214' : '#F5F5F7';
+    $('#themeBtn').innerHTML = icon(theme === 'dark' ? 'sun' : 'moon');
+    icons();
+  }
+
+  const renderers = { today: renderToday, grades: renderGrades, homework: renderHomework, settings: renderSettings };
+  const titles = { today: 'Сегодня', grades: 'Оценки', homework: 'Задания', settings: 'Настройки' };
+
+  function render() {
+    $('#headerTitle').textContent = titles[tab];
+    $('#headerDate').textContent = new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' });
+    $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${tab}`));
+    $$('.tab').forEach((b) => {
+      b.classList.toggle('active', b.dataset.tab === tab);
+      b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false');
+    });
+    renderers[tab]();
+    icons();
+  }
+
+  const hwRow = (h) => `
+    <div class="row ${h.done ? 'done' : ''}">
+      <button type="button" class="check-btn" data-action="toggle-hw" data-id="${h.id}" aria-pressed="${h.done}" aria-label="Отметить выполнение: ${esc(h.subject)}"><span class="check">${icon('check')}</span></button>
+      <div class="grow">
+        <div class="title">${esc(h.text)}</div>
+        <div class="sub">${esc(h.subject)} · ${h.due === today() ? 'сегодня' : esc(fmtDay(h.due))}${!h.done && h.due < today() ? ' · просрочено' : ''}</div>
+      </div>
+      <button type="button" class="icon-btn small" data-action="edit-hw" data-id="${h.id}" aria-label="Изменить">${icon('pencil')}</button>
+    </div>`;
+
+  /* ---------- Сегодня ---------- */
+  const lessonsFor = (d) => state.schedule[weekday(d)] || [];
+
+  function timerData() {
+    const now = new Date();
+    const mins = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
+    const list = lessonsFor(now);
+    const span = (label, title, from, to) => ({ label, title, left: Math.max(0, Math.ceil((to - mins) * 60)), progress: Math.min(1, Math.max(0, (mins - from) / (to - from || 1))) });
+    for (let i = 0; i < list.length; i++) {
+      const start = toMin(list[i].start);
+      const end = toMin(list[i].end);
+      if (mins < start) {
+        return i === 0
+          ? span('До первого урока', list[0].subject, Math.max(0, start - 60), start)
+          : span('До конца перемены', `Далее: ${list[i].subject}`, toMin(list[i - 1].end), start);
+      }
+      if (mins < end) return span('До конца урока', list[i].subject, start, end);
+    }
+    for (let n = 1; n <= 7; n++) {
+      const d = addDays(now, n);
+      const next = lessonsFor(d)[0];
+      if (next) return { idle: list.length ? 'Уроки закончились' : 'Сегодня уроков нет', title: `${n === 1 ? 'Завтра' : DAYS[weekday(d)]} в ${next.start} — ${next.subject}` };
+    }
+    return { idle: 'Расписание пусто', title: 'Добавьте уроки в настройках или импортируйте их' };
+  }
+
+  function timerHtml() {
+    const t = timerData();
+    if (t.idle) return `<div class="title">${t.idle}</div><div class="sub">${esc(t.title)}</div>`;
+    const h = Math.floor(t.left / 3600);
+    const clock = `${h ? `${h}:` : ''}${pad(Math.floor(t.left / 60) % 60)}:${pad(t.left % 60)}`;
+    return `<div class="sub">${t.label}</div><div class="big">${clock}</div><div class="title">${esc(t.title)}</div><div class="bar"><i style="width:${(t.progress * 100).toFixed(1)}%"></i></div>`;
+  }
+
+  function lessonsHtml() {
+    const now = new Date();
+    const mins = now.getHours() * 60 + now.getMinutes();
+    return lessonsFor(now).map((l) => `
+      <div class="row lesson ${mins >= toMin(l.end) ? 'past' : mins >= toMin(l.start) ? 'now' : ''}">
+        <div class="time">${l.start}<br>${l.end}</div>
+        <div class="grow"><div class="title">${esc(l.subject)}</div>${l.room ? `<div class="sub">Кабинет ${esc(l.room)}</div>` : ''}</div>
+      </div>`).join('') || '<p class="empty">На сегодня расписания нет</p>';
+  }
+
+  function renderToday() {
+    const t = today();
+    const active = state.homework.filter((h) => (h.done ? h.due === t : true)).sort((a, b) => a.done - b.done || a.due.localeCompare(b.due)).slice(0, 5);
+    const recent = [...state.grades].sort(byDateDesc).slice(0, 5);
+    $('#view-today').innerHTML = `
+      ${state.demo ? `<div class="card"><div class="title">Это демо-данные</div><p class="hint">Импортируйте свой дневник в настройках или начните с чистого листа.</p><div class="actions"><button type="button" class="btn" data-action="goto" data-tab="settings">Импортировать</button><button type="button" class="btn danger" data-action="clear-demo">Очистить демо-данные</button></div></div>` : ''}
+      <div class="card timer" id="timer">${timerHtml()}</div>
+      <h3>Расписание</h3>
+      <div class="card list" id="lessons">${lessonsHtml()}</div>
+      <h3>Домашнее задание<button type="button" class="link" data-action="goto" data-tab="homework">Все</button></h3>
+      <div class="card list">${active.map(hwRow).join('') || '<p class="empty">Всё сделано</p>'}</div>
+      <h3>Последние оценки<button type="button" class="link" data-action="goto" data-tab="grades">Все</button></h3>
+      <div class="card list">${recent.map((g) => `<button type="button" class="row" data-action="open-subject" data-subject="${esc(g.subject)}">${gradeBadge(g)}<span class="grow"><span class="title">${esc(g.subject)}</span><br><span class="sub">${esc(fmtDate(g.date))}${g.note ? ` · ${esc(g.note)}` : ''}</span></span></button>`).join('') || '<p class="empty">Оценок пока нет</p>'}</div>`;
+  }
+
+  /* ---------- Оценки ---------- */
+  function renderGrades() {
+    const view = $('#view-grades');
+    const all = subjects();
+    if (openSubject && !all.includes(openSubject)) openSubject = null;
+    if (!openSubject) {
+      view.innerHTML = `
+        <div class="card"><div class="sub">Общий средний балл</div><div class="hero-avg ${colorClass(average(state.grades))}">${fmtAvg(average(state.grades))}</div><div class="sub">по всем оценкам с учётом веса</div></div>
+        <h3>Предметы<button type="button" class="link" data-action="add-grade">${icon('plus')}Оценка</button></h3>
+        <div class="card list">${all.map((s) => {
+          const list = state.grades.filter((g) => g.subject === s);
+          const a = average(list);
+          return `<button type="button" class="row" data-action="open-subject" data-subject="${esc(s)}"><span class="grow"><span class="title">${esc(s)}</span><br><span class="sub">Оценок: ${list.length}</span></span><span class="avg ${colorClass(a)}">${fmtAvg(a)}</span>${icon('chevron-right')}</button>`;
+        }).join('') || '<p class="empty">Предметов пока нет</p>'}</div>`;
+      return;
+    }
+    const list = state.grades.filter((g) => g.subject === openSubject).sort(byDateDesc);
+    const a = average(list);
+    view.innerHTML = `
+      <h3><button type="button" class="link" data-action="back">${icon('chevron-left')}Все предметы</button><button type="button" class="link" data-action="add-grade" data-subject="${esc(openSubject)}">${icon('plus')}Оценка</button></h3>
+      <div class="card"><h2>${esc(openSubject)}</h2><div class="hero-avg ${colorClass(a)}">${fmtAvg(a)}</div><div class="sub">средневзвешенный балл</div></div>
+      <div class="card">
+        <div class="title">Калькулятор оценок</div>
+        <div class="fields">
+          <label>Желаемый балл<input id="calcTarget" type="number" inputmode="decimal" min="2" max="5" step="0.05" value="${esc(calc.target)}"></label>
+          <label>Какие оценки<select id="calcGrade"><option value="5" ${calc.grade === 5 ? 'selected' : ''}>Пятёрки</option><option value="4" ${calc.grade === 4 ? 'selected' : ''}>Четвёрки</option></select></label>
+          <label>Вес каждой<select id="calcWeight">${[1, 2, 3, 4, 5].map((w) => `<option ${calc.weight === w ? 'selected' : ''}>${w}</option>`).join('')}</select></label>
+        </div>
+        <p id="calcResult" class="title" style="margin-top:14px" aria-live="polite">${calcText(list)}</p>
+      </div>
+      <h3>Оценки по датам</h3>
+      <div class="card list">${list.map((g) => `<div class="row">${gradeBadge(g)}<div class="grow"><div class="title">${esc(fmtDate(g.date))}</div><div class="sub">Вес ${g.weight}${g.note ? ` · ${esc(g.note)}` : ''}</div></div><button type="button" class="icon-btn small" data-action="edit-grade" data-id="${g.id}" aria-label="Изменить">${icon('pencil')}</button></div>`).join('') || '<p class="empty">Оценок пока нет</p>'}</div>`;
+  }
+
+  function calcText(list) {
+    const target = parseFloat(String(calc.target).replace(',', '.'));
+    if (!(target >= 2 && target <= 5)) return 'Введите балл от 2 до 5';
+    const W = list.reduce((s, g) => s + g.weight, 0);
+    const S = list.reduce((s, g) => s + g.value * g.weight, 0);
+    if (W && S / W >= target - 1e-9) return `Цель уже достигнута: ${fmtAvg(S / W)}`;
+    const word = calc.grade === 5 ? ['пятёрка', 'пятёрки', 'пятёрок'] : ['четвёрка', 'четвёрки', 'четвёрок'];
+    let n = null;
+    if (!W && calc.grade >= target) n = 1;
+    else if (calc.grade > target) n = Math.ceil((target * W - S) / (calc.weight * (calc.grade - target)) - 1e-9);
+    if (n == null) return `Одними ${calc.grade === 5 ? 'пятёрками' : 'четвёрками'} балл ${fmtAvg(target)} не набрать`;
+    if (n > 200) return 'Нужно больше 200 оценок — цель практически недостижима';
+    const last = n % 10;
+    const form = n % 100 >= 11 && n % 100 <= 14 ? 2 : last === 1 ? 0 : last >= 2 && last <= 4 ? 1 : 2;
+    const result = (S + calc.grade * calc.weight * n) / (W + calc.weight * n);
+    return `Нужно: ${n} ${word[form]} → балл ${fmtAvg(result)}`;
+  }
+
+  /* ---------- Домашнее задание ---------- */
+  function renderHomework() {
+    const list = state.homework
+      .filter((h) => (!hwDay || weekday(fromIso(h.due)) === hwDay) && (!hwSubject || h.subject === hwSubject))
+      .sort((a, b) => a.due.localeCompare(b.due));
+    const open = list.filter((h) => !h.done);
+    const done = list.filter((h) => h.done).reverse();
+    const names = Array.from(new Set(state.homework.map((h) => h.subject))).sort((a, b) => a.localeCompare(b, 'ru'));
+    $('#view-homework').innerHTML = `
+      <div class="chips" role="group" aria-label="День недели">${['Все', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map((d, i) => `<button type="button" class="chip ${hwDay === i ? 'active' : ''}" data-action="hw-day" data-day="${i}">${d}</button>`).join('')}</div>
+      <label>Предмет<select id="hwSubject"><option value="">Все предметы</option>${names.map((s) => `<option ${s === hwSubject ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select></label>
+      <h3>К выполнению · ${open.length}<button type="button" class="link" data-action="add-hw">${icon('plus')}Задание</button></h3>
+      <div class="card list">${open.map(hwRow).join('') || '<p class="empty">Здесь пусто</p>'}</div>
+      ${done.length ? `<h3>Выполнено · ${done.length}</h3><div class="card list">${done.map(hwRow).join('')}</div>` : ''}`;
+  }
+
+  /* ---------- Настройки и импорт ---------- */
+  function renderSettings() {
+    const lessons = state.schedule[schedDay];
+    $('#view-settings').innerHTML = `
+      <h3>Импорт из электронного дневника</h3>
+      <div class="card">
+        <p class="hint">Выделите страницу с оценками или заданиями в МЭШ, Дневник.ру, «Сетевом городе», скопируйте и вставьте сюда. Перед сохранением вы увидите, что распознано.</p>
+        <label>Текст со страницы<textarea id="importText" placeholder="Алгебра&#9;5 4 5&#10;&#10;Понедельник, 14 сентября&#10;Физика&#10;ДЗ: § 12, задачи 1–3&#10;Оценка: 4">${esc(importText)}</textarea></label>
+        <div class="actions"><button type="button" class="btn primary" data-action="parse">${icon('scan-text')}Распознать</button></div>
+        <div id="preview">${previewHtml()}</div>
+        <details style="margin-top:14px"><summary>Какие форматы понимает парсер</summary>
+<pre>Русский язык    4 5 3 4    4,00
+
+14.09 Алгебра: 5 (вес 2), 4
+
+Вторник, 15 сентября
+1. Геометрия 08:30–09:15
+Задание: № 140, 142
+Оценка: 5</pre>
+        <p>Вес: «(вес 2)», «×2» или «*2». Если разметка дневника непривычная, поправьте текст вручную перед распознаванием.</p></details>
+      </div>
+
+      <h3>Ручное редактирование</h3>
+      <div class="card"><div class="actions" style="margin-top:0">
+        <button type="button" class="btn" data-action="add-grade">${icon('plus')}Оценка</button>
+        <button type="button" class="btn" data-action="add-hw">${icon('plus')}Задание</button>
+      </div><p class="hint">Изменить или удалить запись можно кнопкой с карандашом рядом с ней.</p></div>
+
+      <h3>Расписание<button type="button" class="link" data-action="add-lesson">${icon('plus')}Урок</button></h3>
+      <div class="chips">${[1, 2, 3, 4, 5, 6, 7].map((d) => `<button type="button" class="chip ${schedDay === d ? 'active' : ''}" data-action="sched-day" data-day="${d}">${DAYS_SHORT[d]}</button>`).join('')}</div>
+      <div class="card list">${lessons.map((l) => `<div class="row lesson"><div class="time">${l.start}<br>${l.end}</div><div class="grow"><div class="title">${esc(l.subject)}</div>${l.room ? `<div class="sub">Кабинет ${esc(l.room)}</div>` : ''}</div><button type="button" class="icon-btn small" data-action="edit-lesson" data-id="${l.id}" aria-label="Изменить">${icon('pencil')}</button></div>`).join('') || '<p class="empty">Уроков нет</p>'}</div>
+
+      <h3>Данные</h3>
+      <div class="card">
+        <p class="hint" style="margin-top:0">Всё хранится только в этом браузере. Делайте резервную копию перед очисткой или сменой телефона.</p>
+        <div class="actions">
+          <button type="button" class="btn" data-action="export">${icon('download')}Экспорт JSON</button>
+          <button type="button" class="btn" data-action="pick-file">${icon('upload')}Импорт JSON</button>
+        </div>
+        <input type="file" id="backupFile" accept=".json,application/json" hidden>
+        <div class="actions">
+          ${state.demo ? `<button type="button" class="btn danger" data-action="clear-demo">${icon('eraser')}Очистить демо-данные</button>` : ''}
+          <button type="button" class="btn danger" data-action="clear-all">${icon('trash-2')}Удалить всё</button>
+        </div>
+      </div>`;
+  }
+
+  /* ---------- Умный парсер ---------- */
+  const SUBJECTS = [
+    ['Алгебра и начала анализа', 'алгебра и начала (математического )?анализа'],
+    ['Алгебра', 'алгебра'], ['Геометрия', 'геометрия'], ['Математика', 'математика'],
+    ['Вероятность и статистика', 'вероятность и статистика'],
+    ['Русский язык', 'русский язык|рус\\. ?яз\\.?'], ['Родной язык', 'родной( русский)? язык'],
+    ['Родная литература', 'родная( русская)? литература'], ['Литературное чтение', 'литературное чтение'], ['Литература', 'литература'],
+    ['Английский язык', 'английский язык|иностранный( \\(английский\\))? язык( \\(английский\\))?|англ\\. ?яз\\.?'],
+    ['Немецкий язык', 'немецкий язык'], ['Французский язык', 'французский язык'],
+    ['Физика', 'физика'], ['Химия', 'химия'], ['Биология', 'биология'], ['География', 'география'], ['Астрономия', 'астрономия'],
+    ['История', 'история( россии)?|всеобщая история'], ['Обществознание', 'обществознание'],
+    ['Информатика', 'информатика( и икт)?'], ['Физкультура', 'физическая культура|физкультура|физ-ра'],
+    ['ОБЗР', 'обзр|основы безопасности и защиты родины'], ['ОБЖ', 'обж|основы безопасности жизнедеятельности'],
+    ['Окружающий мир', 'окружающий мир'], ['Музыка', 'музыка'], ['ИЗО', 'изо|изобразительное искусство'],
+    ['Технология', 'технология|труд \\(технология\\)'], ['Индивидуальный проект', 'индивидуальный проект']
+  ].map(([name, re]) => [name, new RegExp(`^(?:${re})(?![а-яёa-z])`, 'i')]);
+  const MONTHS = ['янв', 'фев', 'мар', 'апр', 'ма[йя]', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+  const WEEKDAY_RE = /^(понедельник|вторник|среда|четверг|пятница|суббота|воскресенье|пн|вт|ср|чт|пт|сб|вс)(?![а-яё])\.?,?\s*/i;
+
+  /* Год в тексте дневника обычно не указан: берём ближайший, а для оценок — не из будущего */
+  function guessDate(day, month, year, pastOnly) {
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    const now = new Date();
+    let options = (year ? [year < 100 ? 2000 + year : year] : [-1, 0, 1].map((k) => now.getFullYear() + k))
+      .map((y) => new Date(y, month - 1, day)).filter((d) => d.getMonth() === month - 1);
+    if (!year && pastOnly) options = options.filter((d) => d <= addDays(now, 1));
+    options.sort((a, b) => Math.abs(a - now) - Math.abs(b - now));
+    return options.length ? iso(options[0]) : null;
+  }
+
+  /* Дата в начале строки: «14.09», «14.09.2026», «14 сентября» */
+  function takeDate(line) {
+    let m = line.match(/^(\d{1,2})\.(\d{2})(?:\.(\d{4}|\d{2}))?(?![\d.])/);
+    if (m && +m[2] >= 1 && +m[2] <= 12 && +m[1] >= 1 && +m[1] <= 31) {
+      return { d: +m[1], m: +m[2], y: m[3] ? +m[3] : 0, rest: line.slice(m[0].length) };
+    }
+    m = line.match(/^(\d{1,2})\s+([а-яё]{3,})\.?(?:\s+(\d{4}))?(?:\s*г\.)?/i);
+    if (m) {
+      const month = MONTHS.findIndex((x) => new RegExp(`^${x}`, 'i').test(m[2]));
+      if (month >= 0) return { d: +m[1], m: month + 1, y: m[3] ? +m[3] : 0, rest: line.slice(m[0].length) };
+    }
+    return null;
+  }
+
+  /* Разбирает строку, состоящую только из оценок. Возвращает null, если в ней есть другой текст */
+  function parseMarks(text) {
+    let s = ` ${text} `
+      .replace(/\(\s*(?:вес|коэф\.?|коэффициент)\s*:?\s*(\d+)\s*\)/gi, '×$1')
+      .replace(/(?:вес|коэф\.?)\s*:?\s*(\d+)/gi, '×$1')
+      .replace(/\s*[×*]\s*/g, '×')
+      .replace(/(\d)[xх](\d)/gi, '$1×$2')
+      .replace(/[²]/g, '×2').replace(/[³]/g, '×3');
+    /* «4,25» — средний балл: всё, начиная с него, оценками не считается */
+    s = s.replace(/(^|\s)[1-5][.,]\d{1,2}(?=\s).*$/, ' ');
+    const marks = [];
+    for (const token of s.split(/[\s,;|/]+/).filter(Boolean)) {
+      const m = token.match(/^([1-5])[+−-]?(?:×(\d{1,2}))?$/);
+      if (m) marks.push({ value: +m[1], weight: +m[2] || 1 });
+      else if (/^×\d+$/.test(token) && marks.length) marks[marks.length - 1].weight = +token.slice(1) || 1;
+      else if (!/^(н|нб|уп|б|осв|зач|незач|—|–|-|\.)$/i.test(token)) return null;
+    }
+    return marks;
+  }
+
+  function matchSubject(line, known) {
+    for (const name of known) {
+      if (line.toLowerCase().startsWith(name.toLowerCase()) && !/^[а-яёa-z]/i.test(line.slice(name.length))) return { name, rest: line.slice(name.length) };
+    }
+    for (const [name, re] of SUBJECTS) {
+      const m = line.match(re);
+      if (m) return { name, rest: line.slice(m[0].length) };
+    }
+    return null;
+  }
+
+  function parseDiary(text) {
+    const out = { grades: [], homework: [], lessons: [], skipped: [] };
+    const known = subjects().sort((a, b) => b.length - a.length);
+    let date = null;
+    let subject = null;
+    let expect = null;
+    const nextSchoolDay = () => { let d = addDays(new Date(), 1); while (d.getDay() === 0 || d.getDay() === 6) d = addDays(d, 1); return iso(d); };
+    const gradeDate = () => (date ? guessDate(date.d, date.m, date.y, true) : null);
+    const addMarks = (marks, when) => marks.forEach((m) => out.grades.push({ subject, value: m.value, weight: m.weight, date: when }));
+    const addHw = (body) => {
+      const t = body.trim().replace(/^[\s:—–-]+/, '');
+      if (!t || /^(нет|не задано|без задания|—|-)\.?$/i.test(t)) return;
+      const due = date ? guessDate(date.d, date.m, date.y, false) : nextSchoolDay();
+      out.homework.push({ subject, text: t, due, done: false });
+    };
+
+    text.replace(/\r/g, '').replace(/\u00a0/g, ' ').split('\n').forEach((raw) => {
+      let line = raw.trim();
+      if (!line) return;
+
+      line = line.replace(WEEKDAY_RE, '');
+      if (!line) return;
+
+      const found = takeDate(line);
+      if (found) {
+        date = found;
+        line = found.rest.replace(/^[\s,:—–-]+/, '');
+        expect = null;
+        if (!line) { subject = null; return; }
+      }
+
+      /* Номер урока и время */
+      line = line.replace(/^\d{1,2}(?:[.)](?!\d)|\s+урок\.?)\s*/i, '');
+      let time = null;
+      const tm = line.match(/(\d{1,2})[:.](\d{2})\s*[–—-]\s*(\d{1,2})[:.](\d{2})/);
+      if (tm && +tm[1] < 24 && +tm[3] < 24 && +tm[2] < 60 && +tm[4] < 60) {
+        time = { start: `${pad(+tm[1])}:${tm[2]}`, end: `${pad(+tm[3])}:${tm[4]}` };
+        line = line.replace(tm[0], ' ').trim();
+        line = line.replace(/^\d{1,2}(?:[.)](?!\d))?\s+(?=[а-яё])/i, '');
+      }
+      const addLesson = (rest) => {
+        if (!time) return;
+        const room = (rest.match(/(?:каб(?:инет)?\.?|ауд\.?)\s*№?\s*([\dа-яa-z-]{1,6})/i) || [])[1] || '';
+        const day = date ? weekday(fromIso(guessDate(date.d, date.m, date.y, false) || today())) : weekday(new Date());
+        out.lessons.push({ day, subject, room, ...time });
+      };
+      if (!line) { if (time && subject) addLesson(''); return; }
+
+      const label = line.match(/^(домашнее задание|домашняя работа|д\/з|дз|задание|задано)(?![а-яё])\s*[:—–-]?\s*/i);
+      if (label && subject) {
+        const body = line.slice(label[0].length);
+        if (body) addHw(body); else expect = 'hw';
+        return;
+      }
+      const markLabel = line.match(/^(оценк[аи]|отметк[аи]|балл)(?![а-яё])\s*[:—–-]?\s*/i);
+      if (markLabel && subject) {
+        const body = line.slice(markLabel[0].length);
+        const marks = body ? parseMarks(body) : null;
+        if (marks) addMarks(marks, gradeDate()); else if (!body) expect = 'mark'; else out.skipped.push(raw.trim());
+        return;
+      }
+
+      let hit = matchSubject(line, known);
+      if (!hit) {
+        /* Незнакомый предмет в табличной строке: «Черчение <tab> 5 4 5» */
+        const row = line.match(/^([а-яё][а-яё ().-]{2,50}?)(?:\t|\s{2,}|\s*:\s*)(.+)$/i);
+        if (row) { const marks = parseMarks(row[2]); if (marks && marks.length > 1) hit = { name: row[1].trim(), rest: `\t${row[2]}` }; }
+      }
+      if (hit) {
+        subject = hit.name;
+        expect = null;
+        let rest = hit.rest.replace(/\(\s*(углубл|базов|профил)[^)]*\)/i, '').trim();
+        addLesson(rest);
+        rest = rest.replace(/(?:каб(?:инет)?\.?|ауд\.?)\s*№?\s*[\dа-яa-z-]{1,6}/i, '').replace(/^[\s:—–|-]+/, '').trim();
+        if (!rest) return;
+        const inline = rest.replace(/^(домашнее задание|д\/з|дз|задание|оценк[аи]|отметк[аи])(?![а-яё])\s*[:—–-]?\s*/i, '');
+        const marks = parseMarks(inline);
+        if (marks) addMarks(marks, gradeDate()); else addHw(inline);
+        return;
+      }
+
+      if (subject && expect === 'hw') { addHw(line); expect = null; return; }
+      if (subject) {
+        const marks = parseMarks(line);
+        if (marks && marks.length) { addMarks(marks, gradeDate()); expect = null; return; }
+        if (/(§|№|стр\.|страниц|упр|параграф|прочита|выучи|реши|подготов|повтор|напис|сделать|конспект|задач|тест|доклад|эссе|сочинени|пересказ)/i.test(line)) { addHw(line); return; }
+      }
+      out.skipped.push(raw.trim());
+    });
+    return out;
+  }
+
+  const gradeKey = (g) => [g.subject.toLowerCase(), g.value, g.weight, g.date].join('|');
+  const hwKey = (h) => [h.subject.toLowerCase(), h.text.toLowerCase(), h.due].join('|');
+
+  function previewHtml() {
+    if (!preview) return '';
+    const items = [
+      ...preview.grades.map((g, i) => ['grades', i, `${g.subject}: оценка ${g.value}${g.weight > 1 ? ` (вес ${g.weight})` : ''}`, fmtDate(g.date)]),
+      ...preview.homework.map((h, i) => ['homework', i, `${h.subject}: ${h.text}`, `ДЗ на ${fmtDay(h.due)}`]),
+      ...preview.lessons.map((l, i) => ['lessons', i, `${l.subject}, ${l.start}–${l.end}`, `Расписание: ${DAYS[l.day]}`])
+    ];
+    const skipped = preview.skipped.length ? `<details style="margin-top:12px"><summary class="sub">Не распознано строк: ${preview.skipped.length}</summary><pre>${esc(preview.skipped.join('\n'))}</pre></details>` : '';
+    if (!items.length) return `<p class="empty">Ничего не найдено. Проверьте, что в тексте есть названия предметов.</p>${skipped}`;
+    return `
+      <p class="hint">Найдено: оценок — ${preview.grades.length}, заданий — ${preview.homework.length}, уроков — ${preview.lessons.length}. Снимите лишнее.${state.demo ? ' Демо-данные будут удалены.' : ''}</p>
+      <div>${items.map(([type, i, title, sub]) => `<label class="row" style="margin:0;color:var(--text)"><input type="checkbox" checked data-type="${type}" data-index="${i}"><span class="grow"><span class="title" style="font-size:15px">${esc(title)}</span><br><span class="sub">${esc(sub)}</span></span></label>`).join('')}</div>
+      ${skipped}
+      <div class="actions"><button type="button" class="btn primary" data-action="apply-import">Сохранить выбранное</button></div>`;
+  }
+
+  function applyImport() {
+    const picked = { grades: [], homework: [], lessons: [] };
+    $$('#preview input[type="checkbox"]:checked').forEach((c) => picked[c.dataset.type].push(preview[c.dataset.type][+c.dataset.index]));
+    if (!picked.grades.length && !picked.homework.length && !picked.lessons.length) return toast('Ничего не выбрано');
+    if (state.demo) state = blankState(state.theme);
+    let added = 0;
+    /* Одинаковые оценки за один день допустимы, поэтому сравниваем их количество */
+    const have = {};
+    state.grades.forEach((g) => { have[gradeKey(g)] = (have[gradeKey(g)] || 0) + 1; });
+    picked.grades.forEach((g) => {
+      const k = gradeKey(g);
+      if (have[k] > 0) { have[k]--; return; }
+      state.grades.push({ id: uid(), note: 'Импорт', ...g }); added++;
+    });
+    const hw = new Set(state.homework.map(hwKey));
+    picked.homework.forEach((h) => {
+      if (hw.has(hwKey(h))) return;
+      hw.add(hwKey(h)); state.homework.push({ id: uid(), ...h }); added++;
+    });
+    picked.lessons.forEach(({ day, ...l }) => {
+      if (state.schedule[day].some((x) => x.start === l.start)) return;
+      state.schedule[day].push({ id: uid(), ...l });
+      state.schedule[day].sort((a, b) => toMin(a.start) - toMin(b.start));
+      added++;
+    });
+    preview = null;
+    importText = '';
+    save();
+    render();
+    toast(added ? `Добавлено записей: ${added}` : 'Всё это уже есть в дневнике');
+  }
+
+  /* ---------- Формы редактирования ---------- */
+  let sheetSubmit = null;
+  let sheetDelete = null;
+  let lastFocus = null;
+
+  function openSheet(title, fields, onSubmit, onDelete) {
+    sheetSubmit = onSubmit;
+    sheetDelete = onDelete;
+    lastFocus = document.activeElement;
+    $('#sheetTitle').textContent = title;
+    $('#sheetForm').innerHTML = `${fields}<div class="actions">${onDelete ? '<button type="button" class="btn danger" data-action="sheet-delete">Удалить</button>' : ''}<button type="submit" class="btn primary">Сохранить</button></div>`;
+    $('#overlay').hidden = false;
+    document.body.style.overflow = 'hidden';
+    $('#sheetClose').focus();
+  }
+  function closeSheet() {
+    $('#overlay').hidden = true;
+    document.body.style.overflow = '';
+    if (lastFocus && lastFocus.isConnected) lastFocus.focus();
+  }
+
+  const field = (label, name, value, type = 'text', extra = '') => `<label>${label}<input name="${name}" type="${type}" value="${esc(value)}" ${extra}></label>`;
+  const subjectField = (value) => `${field('Предмет', 'subject', value, 'text', 'list="subjectList" maxlength="80" autocomplete="off"')}<datalist id="subjectList">${subjects().map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>`;
+  const commit = (msg) => { save(); closeSheet(); render(); toast(msg); };
+  const remove = (list, id) => { const i = list.findIndex((x) => x.id === id); if (i >= 0) list.splice(i, 1); };
+
+  function gradeForm(id, preset) {
+    const g = state.grades.find((x) => x.id === id);
+    const v = g || { subject: preset || '', value: 5, weight: 1, date: today(), note: '' };
+    openSheet(g ? 'Изменить оценку' : 'Новая оценка',
+      `${subjectField(v.subject)}<div class="fields"><label>Оценка<select name="value">${[5, 4, 3, 2, 1].map((n) => `<option ${n === v.value ? 'selected' : ''}>${n}</option>`).join('')}</select></label>${field('Вес', 'weight', v.weight, 'number', 'min="1" max="10" step="1" inputmode="numeric"')}</div>${field('Дата', 'date', v.date || '', 'date')}${field('Комментарий', 'note', v.note || '')}`,
+      (d) => {
+        if (!d.subject.trim()) return toast('Укажите предмет');
+        const item = { id: g ? g.id : uid(), subject: d.subject.trim(), value: +d.value, weight: Math.min(10, Math.max(1, Math.round(+d.weight) || 1)), date: d.date || null, note: d.note.trim() };
+        if (g) Object.assign(g, item); else state.grades.push(item);
+        return commit('Оценка сохранена');
+      },
+      g ? () => { remove(state.grades, g.id); commit('Оценка удалена'); } : null);
+  }
+
+  function hwForm(id) {
+    const h = state.homework.find((x) => x.id === id);
+    const v = h || { subject: hwSubject, text: '', due: iso(addDays(new Date(), 1)) };
+    openSheet(h ? 'Изменить задание' : 'Новое задание',
+      `${subjectField(v.subject)}<label>Задание<textarea name="text" style="min-height:100px" maxlength="1000">${esc(v.text)}</textarea></label>${field('Сдать к', 'due', v.due, 'date')}`,
+      (d) => {
+        if (!d.subject.trim() || !d.text.trim()) return toast('Заполните предмет и задание');
+        const item = { id: h ? h.id : uid(), subject: d.subject.trim(), text: d.text.trim(), due: d.due || today(), done: h ? h.done : false };
+        if (h) Object.assign(h, item); else state.homework.push(item);
+        return commit('Задание сохранено');
+      },
+      h ? () => { remove(state.homework, h.id); commit('Задание удалено'); } : null);
+  }
+
+  function lessonForm(id) {
+    const list = state.schedule[schedDay];
+    const l = list.find((x) => x.id === id);
+    const v = l || { subject: '', start: '08:30', end: '09:15', room: '' };
+    openSheet(`${l ? 'Урок' : 'Новый урок'} · ${DAYS[schedDay]}`,
+      `${subjectField(v.subject)}<div class="fields">${field('Начало', 'start', v.start, 'time')}${field('Конец', 'end', v.end, 'time')}</div>${field('Кабинет', 'room', v.room, 'text', 'maxlength="20"')}`,
+      (d) => {
+        if (!d.subject.trim() || !d.start || !d.end) return toast('Заполните предмет и время');
+        if (toMin(d.end) <= toMin(d.start)) return toast('Конец урока должен быть позже начала');
+        const item = { id: l ? l.id : uid(), subject: d.subject.trim(), start: d.start.slice(0, 5), end: d.end.slice(0, 5), room: d.room.trim() };
+        if (l) Object.assign(l, item); else list.push(item);
+        list.sort((a, b) => toMin(a.start) - toMin(b.start));
+        return commit('Расписание обновлено');
+      },
+      l ? () => { remove(list, l.id); commit('Урок удалён'); } : null);
+  }
+
+  /* ---------- Резервная копия ---------- */
+  function exportJson() {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `gradeflow-${today()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  function importJson(file) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      let data = null;
+      try { data = sanitize(JSON.parse(reader.result)); } catch (e) { /* не JSON */ }
+      if (!data) return toast('Это не резервная копия GradeFlow');
+      if (!confirm('Заменить все текущие данные данными из файла?')) return;
+      state = data;
+      save();
+      applyTheme();
+      render();
+      toast('Данные восстановлены');
+    };
+    reader.readAsText(file);
+  }
+
+  /* ---------- События ---------- */
+  const go = (name) => { tab = name; render(); window.scrollTo(0, 0); };
+
+  const actions = {
+    goto: (el) => { if (el.dataset.tab === 'grades') openSubject = null; go(el.dataset.tab); },
+    'toggle-hw': (el) => { const h = state.homework.find((x) => x.id === el.dataset.id); if (h) { h.done = !h.done; save(); render(); } },
+    'edit-hw': (el) => hwForm(el.dataset.id),
+    'add-hw': () => hwForm(),
+    'edit-grade': (el) => gradeForm(el.dataset.id),
+    'add-grade': (el) => gradeForm(null, el.dataset.subject),
+    'edit-lesson': (el) => lessonForm(el.dataset.id),
+    'add-lesson': () => lessonForm(),
+    'open-subject': (el) => { openSubject = el.dataset.subject; go('grades'); },
+    back: () => { openSubject = null; render(); },
+    'hw-day': (el) => { hwDay = +el.dataset.day; render(); },
+    'sched-day': (el) => { schedDay = +el.dataset.day; render(); },
+    parse: () => {
+      importText = $('#importText').value;
+      if (!importText.trim()) return toast('Сначала вставьте текст');
+      preview = parseDiary(importText);
+      $('#preview').innerHTML = previewHtml();
+    },
+    'apply-import': applyImport,
+    export: exportJson,
+    'pick-file': () => $('#backupFile').click(),
+    'clear-demo': () => {
+      if (!confirm('Удалить демо-данные, включая ваши изменения в них?')) return;
+      state = blankState(state.theme); openSubject = null; hwSubject = ''; save(); render(); toast('Демо-данные удалены');
+    },
+    'clear-all': () => {
+      if (!confirm('Удалить все оценки, задания и расписание? Отменить это нельзя.')) return;
+      state = blankState(state.theme); openSubject = null; hwSubject = ''; preview = null; save(); render(); toast('Данные удалены');
+    },
+    'sheet-delete': () => { if (sheetDelete && confirm('Удалить запись?')) sheetDelete(); }
+  };
+
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-action]');
+    if (el && actions[el.dataset.action]) actions[el.dataset.action](el);
+  });
+  $$('.tab').forEach((b) => b.addEventListener('click', () => {
+    if (b.dataset.tab === 'grades') openSubject = null;
+    go(b.dataset.tab);
+  }));
+  $('#themeBtn').addEventListener('click', () => { state.theme = currentTheme() === 'dark' ? 'light' : 'dark'; save(); applyTheme(); });
+  $('#sheetClose').addEventListener('click', closeSheet);
+  $('#overlay').addEventListener('click', (e) => { if (e.target.id === 'overlay') closeSheet(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#overlay').hidden) closeSheet(); });
+  $('#sheetForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (sheetSubmit) sheetSubmit(Object.fromEntries(new FormData(e.target)));
+  });
+
+  const onField = (e) => {
+    const el = e.target;
+    if (el.id === 'importText') importText = el.value;
+    if (['calcTarget', 'calcGrade', 'calcWeight'].includes(el.id)) {
+      calc = { target: $('#calcTarget').value, grade: +$('#calcGrade').value, weight: +$('#calcWeight').value };
+      $('#calcResult').textContent = calcText(state.grades.filter((g) => g.subject === openSubject));
+    }
+  };
+  document.addEventListener('input', onField);
+  document.addEventListener('change', (e) => {
+    onField(e);
+    if (e.target.id === 'hwSubject') { hwSubject = e.target.value; render(); }
+    if (e.target.id === 'backupFile' && e.target.files[0]) { importJson(e.target.files[0]); e.target.value = ''; }
+  });
+
+  const onSchemeChange = () => { if (!state.theme) applyTheme(); };
+  if (darkQuery.addEventListener) darkQuery.addEventListener('change', onSchemeChange);
+  else if (darkQuery.addListener) darkQuery.addListener(onSchemeChange);
+
+  /* Обновляем только таймер и расписание, чтобы не сбивать фокус и прокрутку */
+  let renderedDay = today();
+  function tick() {
+    if (today() !== renderedDay) { renderedDay = today(); render(); return; }
+    if (tab !== 'today') return;
+    const timer = $('#timer');
+    if (timer) timer.innerHTML = timerHtml();
+    const lessons = $('#lessons');
+    if (lessons && new Date().getSeconds() === 0) lessons.innerHTML = lessonsHtml();
+  }
+  setInterval(tick, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+
+  window.addEventListener('storage', (e) => {
+    if (e.key !== KEY) return;
+    state = load(); applyTheme(); render();
+  });
+
+  applyTheme();
+  render();
+  save();
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js', { scope: './' }).catch((err) => console.warn('Service Worker не зарегистрирован:', err));
+  }
+});

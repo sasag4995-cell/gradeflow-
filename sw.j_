@@ -1,0 +1,58 @@
+'use strict';
+
+/* При изменении файлов увеличьте номер версии */
+const CACHE = 'gradeflow-v1';
+const ASSETS = [
+  './', './index.html', './style.css', './app.js', './icon.svg', './manifest.json',
+  './icon-180.png', './icon-192.png', './icon-512.png'
+];
+const LUCIDE = 'https://cdn.jsdelivr.net/npm/lucide@1.96.0/dist/umd/lucide.min.js';
+
+self.addEventListener('install', (event) => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await cache.addAll(ASSETS.map((url) => new Request(url, { cache: 'reload' })));
+    /* Недоступность CDN не должна срывать установку */
+    try { await cache.add(new Request(LUCIDE, { mode: 'cors' })); } catch (e) { /* докэшируется позже */ }
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    /* На username.github.io кэш общий для всех репозиториев: удаляем только свой */
+    await Promise.all(keys.filter((k) => k.startsWith('gradeflow-') && k !== CACHE).map((k) => caches.delete(k)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  const own = url.origin === self.location.origin;
+  if (!own && request.url !== LUCIDE) return;
+
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    if (!own) {
+      const hit = await cache.match(LUCIDE);
+      if (hit) return hit;
+      const response = await fetch(request);
+      if (response.ok) await cache.put(LUCIDE, response.clone());
+      return response;
+    }
+    /* Свои файлы: сначала сеть, чтобы обновления появлялись сразу; без сети — кэш */
+    try {
+      const response = await fetch(request, { cache: 'no-cache' });
+      if (response.ok) await cache.put(request, response.clone());
+      return response;
+    } catch (e) {
+      const hit = await cache.match(request, { ignoreSearch: true });
+      if (hit) return hit;
+      if (request.mode === 'navigate') return cache.match('./index.html');
+      return Response.error();
+    }
+  })());
+});
